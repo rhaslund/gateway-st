@@ -2226,37 +2226,19 @@ func (layer *gatewayLayer) resolveDeleteVersionID(ctx context.Context, project *
 
 // nullVersion returns the stream version of an object's null version, which S3 addresses as
 // versionId=null, and whether it exists. The object layer exposes only the latest version by a
-// versionless read, so the null version below a newer version is found by a version listing of
-// the object's parent path. The listing is not ordered by plaintext key, so it is scanned to the
-// end rather than stopped at the object.
+// versionless read, so the null version below a newer version is found by listing the object's
+// versions by its exact key.
 func nullVersion(ctx context.Context, project *uplink.Project, bucket, object string) ([]byte, bool, error) {
-	prefix := object[:strings.LastIndex(object, "/")+1]
-	var cursor string
-	var versionCursor []byte
-	for {
-		items, more, err := versioned.ListObjectVersions(ctx, project, bucket, &versioned.ListObjectVersionsOptions{
-			Prefix:        prefix,
-			Cursor:        cursor,
-			VersionCursor: versionCursor,
-			Recursive:     true,
-			System:        true,
-			Limit:         1000,
-		})
-		if err != nil {
-			return nil, false, err
-		}
-		for _, item := range items {
-			if prefix+item.Key == object && !item.IsVersioned {
-				return item.Version, true, nil
-			}
-		}
-		if !more || len(items) == 0 {
-			return nil, false, nil
-		}
-		last := items[len(items)-1]
-		cursor = last.Key
-		versionCursor = last.Version
+	versions, err := versioned.ListObjectVersionsForObject(ctx, project, bucket, object)
+	if err != nil {
+		return nil, false, err
 	}
+	for _, version := range versions {
+		if !version.IsVersioned {
+			return version.Version, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 func encodeVersionID(version []byte) string {
