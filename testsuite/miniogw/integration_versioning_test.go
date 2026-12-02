@@ -683,6 +683,31 @@ func TestNullVersion(t *testing.T) {
 	})
 }
 
+// TestSuspendedDeleteMarker checks that deleting without a version from a bucket with suspended
+// versioning reports the delete marker it creates, which S3 names the null version.
+func TestSuspendedDeleteMarker(t *testing.T) {
+	runIntegrationTest(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 4, UplinkCount: 1,
+	}, func(ctx *testcontext.Context, t *testing.T, planet *testplanet.Planet, gw *testGateway) {
+		client := gw.client(t)
+		bucket := testrand.BucketName()
+		require.NoError(t, createBucket(ctx, client, bucket, false, false))
+		require.NoError(t, putBucketVersioning(ctx, client, bucket, types.BucketVersioningStatusEnabled))
+		require.NoError(t, putBucketVersioning(ctx, client, bucket, types.BucketVersioningStatusSuspended))
+
+		_, err := putObject(ctx, client, bucket, "objectA", bytes.NewReader(testrand.Bytes(5*memory.KiB)))
+		require.NoError(t, err)
+
+		resp, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: new(bucket),
+			Key:    new("objectA"),
+		})
+		require.NoError(t, err)
+		require.True(t, aws.ToBool(resp.DeleteMarker))
+		require.Equal(t, "null", aws.ToString(resp.VersionId))
+	})
+}
+
 // listedVersion is an entry of a versions listing: a version, a delete marker, or a common prefix
 // with only its Key set.
 type listedVersion struct {

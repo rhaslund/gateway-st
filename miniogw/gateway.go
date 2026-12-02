@@ -1059,7 +1059,12 @@ func (layer *gatewayLayer) DeleteObject(ctx context.Context, bucket, objectPath 
 		}
 	}
 
-	return layer.minioVersionedObjectInfo(bucket, object), nil
+	info := layer.minioVersionedObjectInfo(bucket, object)
+	if object != nil && object.IsDeleteMarker && !object.IsVersioned {
+		// S3 names the delete marker that a suspended deletion creates the null version.
+		info.VersionID = nullVersionID
+	}
+	return info, nil
 }
 
 func (layer *gatewayLayer) DeleteObjects(ctx context.Context, bucket string, objects []objectlayer.ObjectToDelete, opts objectlayer.ObjectOptions) (deletedObjects []objectlayer.DeletedObject, deleteErrors []objectlayer.DeleteObjectsError, err error) {
