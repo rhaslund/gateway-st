@@ -1508,9 +1508,14 @@ func TestGetDeleteMarker(t *testing.T) {
 		_, err = layer.GetObjectNInfo(ctx, testBucket, testFile, nil, nil, 0, opts)
 		require.Equal(t, expected, err)
 
-		// The satellite reports a latest delete marker as a missing object.
+		// A read without a version reports the latest delete marker as a missing object that
+		// names the marker, like S3.
+		notFound := minio.ObjectNotFound{Bucket: testBucket, Object: testFile, VersionID: marker.VersionID}
 		_, err = layer.GetObjectInfo(ctx, testBucket, testFile, minio.ObjectOptions{})
-		require.Equal(t, minio.ObjectNotFound{Bucket: testBucket, Object: testFile}, err)
+		require.Equal(t, notFound, err)
+
+		_, err = layer.GetObjectNInfo(ctx, testBucket, testFile, nil, nil, 0, minio.ObjectOptions{})
+		require.Equal(t, notFound, err)
 	})
 }
 

@@ -567,6 +567,12 @@ func (layer *gatewayLayer) GetObjectNInfo(ctx context.Context, bucket, object st
 
 	download, err := versioned.DownloadObject(ctx, project, bucket, object, version, downloadOpts)
 	if err != nil {
+		// Like S3, a read without a version ID names the delete marker that hides the object.
+		if opts.VersionID == "" && errors.Is(err, uplink.ErrObjectNotFound) {
+			if notFound := deleteMarkerNotFound(ctx, project, bucket, object); notFound != nil {
+				return nil, notFound
+			}
+		}
 		return nil, convertReadError(err, bucket, object, opts.VersionID)
 	}
 
@@ -664,14 +670,46 @@ func (layer *gatewayLayer) GetObjectInfo(ctx context.Context, bucket, objectPath
 		return info, nil
 	}
 
-	object, err := versioned.StatObject(ctx, project, bucket, objectPath, version)
+	object, err := versioned.StatObjectWithOptions(ctx, project, bucket, objectPath, version, &versioned.StatObjectOptions{
+		// Like S3, a read without a version ID names the delete marker that hides the object.
+		IncludeDeleteMarker: opts.VersionID == "",
+	})
 	if err != nil {
 		// TODO this should be removed and implemented on satellite side
 		err = checkBucketError(ctx, project, bucket, objectPath, err)
 		return objectlayer.ObjectInfo{}, convertReadError(err, bucket, objectPath, opts.VersionID)
 	}
+	if object.IsDeleteMarker {
+		return objectlayer.ObjectInfo{}, objectlayer.ObjectNotFound{
+			Bucket:    bucket,
+			Object:    objectPath,
+			VersionID: deleteMarkerVersionID(object),
+		}
+	}
 
 	return layer.minioVersionedObjectInfo(bucket, object), nil
+}
+
+// deleteMarkerNotFound returns the error S3 answers a read without a version ID with when the
+// latest version is a delete marker, naming the marker's version, or nil if the latest version
+// isn't a delete marker.
+func deleteMarkerNotFound(ctx context.Context, project *uplink.Project, bucket, object string) error {
+	objectInfo, err := versioned.StatObjectWithOptions(ctx, project, bucket, object, nil, &versioned.StatObjectOptions{
+		IncludeDeleteMarker: true,
+	})
+	if err != nil || !objectInfo.IsDeleteMarker {
+		return nil
+	}
+	return objectlayer.ObjectNotFound{Bucket: bucket, Object: object, VersionID: deleteMarkerVersionID(objectInfo)}
+}
+
+// deleteMarkerVersionID returns the version ID S3 reports for a delete marker.
+func deleteMarkerVersionID(object *versioned.VersionedObject) string {
+	if !object.IsVersioned {
+		// S3 names the delete marker that a suspended versioning bucket creates the null version.
+		return nullVersionID
+	}
+	return encodeVersionID(object.Version)
 }
 
 // objectParts returns an object version, or its latest version if version is nil, and its parts in

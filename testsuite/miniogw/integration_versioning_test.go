@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
@@ -680,6 +681,63 @@ func TestNullVersion(t *testing.T) {
 		got, err = getObjectData(ctx, client, bucket, "objectB", "null")
 		require.NoError(t, err)
 		require.Equal(t, nullContent, got)
+	})
+}
+
+// TestDeleteMarkerReadHeaders checks that a read without a version ID of a key whose latest
+// version is a delete marker answers 404 with the delete marker headers, like S3.
+func TestDeleteMarkerReadHeaders(t *testing.T) {
+	runIntegrationTest(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 4, UplinkCount: 1,
+	}, func(ctx *testcontext.Context, t *testing.T, planet *testplanet.Planet, gw *testGateway) {
+		client := gw.client(t)
+
+		for _, suspended := range []bool{false, true} {
+			name := "enabled"
+			if suspended {
+				name = "suspended"
+			}
+			t.Run(name, func(t *testing.T) {
+				bucket := testrand.BucketName()
+				require.NoError(t, createBucket(ctx, client, bucket, false, false))
+				require.NoError(t, putBucketVersioning(ctx, client, bucket, types.BucketVersioningStatusEnabled))
+				if suspended {
+					require.NoError(t, putBucketVersioning(ctx, client, bucket, types.BucketVersioningStatusSuspended))
+				}
+
+				_, err := putObject(ctx, client, bucket, "object", bytes.NewReader(testrand.Bytes(5*memory.KiB)))
+				require.NoError(t, err)
+
+				deleted, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: aws.String("object")})
+				require.NoError(t, err)
+
+				wantVersionID := aws.ToString(deleted.VersionId)
+				if suspended {
+					// S3 names the delete marker of a suspended bucket the null version. The delete
+					// response reports the marker once storj/storj#7830 is released, so don't rely
+					// on it here.
+					wantVersionID = "null"
+				} else {
+					require.True(t, aws.ToBool(deleted.DeleteMarker))
+				}
+				require.NotEmpty(t, wantVersionID)
+
+				requireDeleteMarker := func(t *testing.T, err error) {
+					t.Helper()
+					require.Equal(t, http.StatusNotFound, statusCode(err))
+					respErr, ok := errors.AsType[*awshttp.ResponseError](err)
+					require.True(t, ok, "expected an HTTP response error, got %v", err)
+					require.Equal(t, "true", respErr.Response.Header.Get("X-Amz-Delete-Marker"))
+					require.Equal(t, wantVersionID, respErr.Response.Header.Get("X-Amz-Version-Id"))
+				}
+
+				_, err = client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: aws.String("object")})
+				requireDeleteMarker(t, err)
+
+				_, err = client.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: aws.String("object")})
+				requireDeleteMarker(t, err)
+			})
+		}
 	})
 }
 
